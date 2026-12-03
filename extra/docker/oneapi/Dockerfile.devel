@@ -1,0 +1,52 @@
+# Copyright 2026 Robert Bosch GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# CPU-only build and execution. From this directory:
+#   docker build -f Dockerfile.devel -t oneapi-devel .
+# From the project directory:
+#   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+#     -v "$PWD:/work" -w /work oneapi-devel make
+#   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+#     -v "$PWD:/work" -w /work oneapi-devel ./build/my-app
+#
+# Select icx/icpx in CMake if required; AMD/NVIDIA cross-compilers are excluded.
+
+FROM ubuntu:22.04
+LABEL maintainer="timothy.rule@://bosch.com"
+
+ARG ONEAPI_COMPILER_VERSION=2026.2.1-990
+ARG ONEAPI_MKL_VERSION=2026.2.2-7
+ARG ONEAPI_TBB_VERSION=2023.2.0-492
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git gnupg \
+        libgmock-dev libgtest-dev pkg-config; \
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+        -o /tmp/intel-key; \
+    gpg --dearmor -o /usr/share/keyrings/oneapi.gpg /tmp/intel-key; \
+    echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" \
+        > /etc/apt/sources.list.d/oneapi.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        "intel-oneapi-compiler-dpcpp-cpp=${ONEAPI_COMPILER_VERSION}" \
+        "intel-oneapi-mkl-devel=${ONEAPI_MKL_VERSION}" \
+        "intel-oneapi-tbb-devel=${ONEAPI_TBB_VERSION}" \
+        "intel-oneapi-runtime-opencl=${ONEAPI_COMPILER_VERSION}" \
+        ocl-icd-libopencl1; \
+    rm -f /tmp/intel-key; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV ONEAPI_DEVICE_SELECTOR=opencl:cpu
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN printf '%s\n' '#!/bin/bash' \
+        'set -e' \
+        'source /opt/intel/oneapi/setvars.sh --force >/dev/null' \
+        'exec "$@"' > /usr/local/bin/oneapi-entrypoint \
+    && chmod +x /usr/local/bin/oneapi-entrypoint
+
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/oneapi-entrypoint"]
+CMD ["/bin/bash"]

@@ -23,11 +23,31 @@ jobs:
     runs-on: [ubuntu-latest]
     strategy:
       matrix:
-        image:
-          - clang-format
-          - flatc-builder
-          - gcc-builder
-          - testscript
+        include:
+          - path: extra/docker/clang-format
+            image: clang-format
+            dockerfile: Dockerfile
+          - path: extra/docker/flatc-builder
+            image: flatc-builder
+            dockerfile: Dockerfile
+          - path: extra/docker/gcc-builder
+            image: gcc-builder
+            dockerfile: Dockerfile
+          - path: extra/docker/testscript
+            image: testscript
+            dockerfile: Dockerfile
+          - path: extra/docker/oneapi
+            image: oneapi-devel
+            dockerfile: Dockerfile.devel
+          - path: extra/docker/oneapi
+            image: oneapi-runtime-amd
+            dockerfile: Dockerfile.runtime-amd
+          - path: extra/docker/oneapi
+            image: oneapi-runtime-intel
+            dockerfile: Dockerfile.runtime-intel
+          - path: extra/docker/oneapi
+            image: oneapi-runtime-nvidia
+            dockerfile: Dockerfile.runtime-nvidia
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -55,7 +75,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           push: true
-          context: ./extra/docker/${{ matrix.image }}
+          context: ./${{ matrix.path }}
+          file: ./${{ matrix.path }}/${{ matrix.dockerfile }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
@@ -64,5 +85,6 @@ jobs:
         with:
           package-name: 'dse-${{ matrix.image }}'
           package-type: 'container'
-          older-than: 7
+          min-versions-to-keep: 3
+          # ignore-versions: '^(latest|v?[0-9]+\.[0-9]+\.[0-9]+)$'
           delete-only-untagged-versions: false

@@ -1,0 +1,82 @@
+# Copyright 2026 Robert Bosch GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# AMD GPU runtime. Requires a GPU-targeted SYCL executable and host driver.
+# From this directory:
+#   docker build -f Dockerfile.runtime-amd -t oneapi-amd .
+# From the project directory (native Linux):
+#   docker run --rm --device /dev/kfd --device /dev/dri \
+#     -v "$PWD:/work:ro" -w /work oneapi-amd ./build/my-app
+
+FROM ubuntu:22.04 AS runtime-base
+LABEL maintainer="timothy.rule@://bosch.com"
+
+ARG ONEAPI_RUNTIME_VERSION=2026.2.1-990
+ARG ONEAPI_MKL_VERSION=2026.2.2-7
+ARG ONEAPI_TBB_VERSION=2023.2.0-492
+ARG ROCM_VERSION=6.4.3
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+        -o /tmp/oneapi-key; \
+    gpg --dearmor -o /usr/share/keyrings/oneapi.gpg /tmp/oneapi-key; \
+    echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" \
+        > /etc/apt/sources.list.d/oneapi.list; \
+    curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key -o /tmp/rocm-key; \
+    gpg --dearmor -o /usr/share/keyrings/rocm.gpg /tmp/rocm-key; \
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/${ROCM_VERSION} jammy main" \
+        > /etc/apt/sources.list.d/rocm.list; \
+    printf 'Package: *\nPin: origin repo.radeon.com\nPin-Priority: 600\n' \
+        > /etc/apt/preferences.d/rocm; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        "intel-oneapi-runtime-dpcpp-cpp=${ONEAPI_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-mkl=${ONEAPI_MKL_VERSION}" \
+        "intel-oneapi-runtime-tbb=${ONEAPI_TBB_VERSION}" \
+        hip-runtime-amd; \
+    find /opt/intel/oneapi -type d \( -name lib -o -name lib64 \) \
+        > /etc/ld.so.conf.d/oneapi.conf; \
+    echo "/opt/rocm/lib" >> /etc/ld.so.conf.d/oneapi.conf; \
+    ldconfig; \
+    rm -f /tmp/oneapi-key /tmp/rocm-key; \
+    apt-get purge -y --auto-remove curl gnupg; \
+    rm -rf /var/lib/apt/lists/*
+
+FROM runtime-base AS adapter-build
+RUN set -eux; \
+    sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|; s|http://security.ubuntu.com|https://security.ubuntu.com|' /etc/apt/sources.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake git hip-dev libhwloc-dev ninja-build python3
+
+ARG LLVM_COMMIT=71767974d44acf0464ebf4b26c2059781eb7d6ee
+RUN set -eux; \
+    git init /src/llvm; \
+    git -C /src/llvm remote add origin https://github.com/intel/llvm.git; \
+    git -C /src/llvm sparse-checkout init --cone; \
+    git -C /src/llvm sparse-checkout set unified-runtime; \
+    git -C /src/llvm -c protocol.version=2 fetch --depth 1 --filter=blob:none origin "${LLVM_COMMIT}"; \
+    git -C /src/llvm checkout --detach FETCH_HEAD; \
+    cmake -S /src/llvm/unified-runtime -B /build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DUR_BUILD_ADAPTER_HIP=ON \
+        -DUR_BUILD_TESTS=OFF \
+        -DUR_BUILD_EXAMPLES=OFF \
+        -DUR_BUILD_TOOLS=OFF \
+        -DUR_ENABLE_SANITIZER=OFF \
+        -DUMF_BUILD_SHARED_LIBRARY=OFF \
+        -DUMF_LINK_HWLOC_STATICALLY=OFF; \
+    cmake --build /build --target ur_adapter_hip --parallel 2; \
+    mkdir -p /adapter; \
+    cp -a /build/lib/libur_adapter_hip.so* /adapter/; \
+    test -e /adapter/libur_adapter_hip.so.0
+
+FROM runtime-base
+COPY --from=adapter-build /adapter/ /usr/local/lib/oneapi-adapters/
+
+ENV ONEAPI_DEVICE_SELECTOR=hip:gpu \
+    LD_LIBRARY_PATH=/usr/local/lib/oneapi-adapters:/usr/lib/wsl/lib
+WORKDIR /work
+CMD ["/bin/bash"]

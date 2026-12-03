@@ -1,0 +1,46 @@
+# Copyright 2026 Robert Bosch GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# Intel GPU runtime. Requires a GPU-targeted SYCL executable and host driver.
+# From this directory:
+#   docker build -f Dockerfile.runtime-intel -t oneapi-intel .
+# From the project directory (native Linux):
+#   docker run --rm --device /dev/dri -v "$PWD:/work:ro" -w /work \
+#     oneapi-intel ./build/my-app
+
+FROM ubuntu:22.04
+LABEL maintainer="timothy.rule@://bosch.com"
+
+ARG ONEAPI_RUNTIME_VERSION=2026.2.1-990
+ARG ONEAPI_MKL_VERSION=2026.2.2-7
+ARG ONEAPI_TBB_VERSION=2023.2.0-492
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+        -o /tmp/oneapi-key; \
+    gpg --dearmor -o /usr/share/keyrings/oneapi.gpg /tmp/oneapi-key; \
+    echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" \
+        > /etc/apt/sources.list.d/oneapi.list; \
+    curl -fsSL https://repositories.intel.com/graphics/intel-graphics.key \
+        -o /tmp/graphics-key; \
+    gpg --dearmor -o /usr/share/keyrings/intel-graphics.gpg /tmp/graphics-key; \
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/graphics/ubuntu jammy unified" \
+        > /etc/apt/sources.list.d/intel-graphics.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        "intel-oneapi-runtime-dpcpp-cpp=${ONEAPI_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-mkl=${ONEAPI_MKL_VERSION}" \
+        "intel-oneapi-runtime-tbb=${ONEAPI_TBB_VERSION}" \
+        intel-level-zero-gpu level-zero; \
+    find /opt/intel/oneapi -type d \( -name lib -o -name lib64 \) \
+        > /etc/ld.so.conf.d/oneapi.conf; \
+    ldconfig; \
+    rm -f /tmp/oneapi-key /tmp/graphics-key; \
+    apt-get purge -y --auto-remove curl gnupg; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+WORKDIR /work
+CMD ["/bin/bash"]

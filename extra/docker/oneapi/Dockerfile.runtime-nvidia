@@ -1,0 +1,87 @@
+# Copyright 2026 Robert Bosch GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# NVIDIA GPU runtime. Requires a GPU-targeted SYCL executable, host driver,
+# and NVIDIA Container Toolkit.
+# From this directory:
+#   docker build -f Dockerfile.runtime-nvidia -t oneapi-nvidia .
+# From the project directory:
+#   docker run --rm --gpus all -v "$PWD:/work:ro" -w /work \
+#     oneapi-nvidia ./build/my-app
+
+FROM ubuntu:22.04 AS runtime-base
+LABEL maintainer="timothy.rule@://bosch.com"
+
+ARG ONEAPI_RUNTIME_VERSION=2026.2.1-990
+ARG ONEAPI_MKL_VERSION=2026.2.2-7
+ARG ONEAPI_TBB_VERSION=2023.2.0-492
+ARG CUDA_VERSION=12-6
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+        -o /tmp/oneapi-key; \
+    gpg --dearmor -o /usr/share/keyrings/oneapi.gpg /tmp/oneapi-key; \
+    echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" \
+        > /etc/apt/sources.list.d/oneapi.list; \
+    curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/3bf863cc.pub \
+        -o /tmp/cuda-key; \
+    gpg --dearmor -o /usr/share/keyrings/cuda.gpg /tmp/cuda-key; \
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/cuda.gpg] https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/ /" \
+        > /etc/apt/sources.list.d/cuda.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        "intel-oneapi-runtime-dpcpp-cpp=${ONEAPI_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-mkl=${ONEAPI_MKL_VERSION}" \
+        "intel-oneapi-runtime-tbb=${ONEAPI_TBB_VERSION}" \
+        "cuda-cudart-${CUDA_VERSION}"; \
+    find /opt/intel/oneapi -type d \( -name lib -o -name lib64 \) \
+        > /etc/ld.so.conf.d/oneapi.conf; \
+    echo "/usr/local/cuda/lib64" >> /etc/ld.so.conf.d/oneapi.conf; \
+    ldconfig; \
+    rm -f /tmp/oneapi-key /tmp/cuda-key; \
+    apt-get purge -y --auto-remove curl gnupg; \
+    rm -rf /var/lib/apt/lists/*
+
+FROM runtime-base AS adapter-build
+ARG CUDA_VERSION=12-6
+RUN set -eux; \
+    sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|; s|http://security.ubuntu.com|https://security.ubuntu.com|' /etc/apt/sources.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake git libhwloc-dev ninja-build python3 \
+        "cuda-nvcc-${CUDA_VERSION}" "cuda-nvml-dev-${CUDA_VERSION}"
+
+ARG LLVM_COMMIT=71767974d44acf0464ebf4b26c2059781eb7d6ee
+RUN set -eux; \
+    git init /src/llvm; \
+    git -C /src/llvm remote add origin https://github.com/intel/llvm.git; \
+    git -C /src/llvm sparse-checkout init --cone; \
+    git -C /src/llvm sparse-checkout set unified-runtime; \
+    git -C /src/llvm -c protocol.version=2 fetch --depth 1 --filter=blob:none origin "${LLVM_COMMIT}"; \
+    git -C /src/llvm checkout --detach FETCH_HEAD; \
+    cmake -S /src/llvm/unified-runtime -B /build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCUDAToolkit_ROOT=/usr/local/cuda \
+        -DUR_BUILD_ADAPTER_CUDA=ON \
+        -DUR_BUILD_TESTS=OFF \
+        -DUR_BUILD_EXAMPLES=OFF \
+        -DUR_BUILD_TOOLS=OFF \
+        -DUR_ENABLE_SANITIZER=OFF \
+        -DUMF_BUILD_SHARED_LIBRARY=OFF \
+        -DUMF_LINK_HWLOC_STATICALLY=OFF; \
+    cmake --build /build --target ur_adapter_cuda --parallel 2; \
+    mkdir -p /adapter; \
+    cp -a /build/lib/libur_adapter_cuda.so* /adapter/; \
+    test -e /adapter/libur_adapter_cuda.so.0
+
+FROM runtime-base
+COPY --from=adapter-build /adapter/ /usr/local/lib/oneapi-adapters/
+
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    ONEAPI_DEVICE_SELECTOR=cuda:gpu \
+    LD_LIBRARY_PATH=/usr/local/lib/oneapi-adapters:/usr/lib/wsl/lib
+WORKDIR /work
+CMD ["/bin/bash"]
