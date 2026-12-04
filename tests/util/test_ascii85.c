@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <dse/testing.h>
@@ -13,7 +14,6 @@
 
 extern char* dse_ascii85_encode(const char* source, size_t len);
 extern char* dse_ascii85_decode(const char* source, size_t* len);
-
 
 int test_ascii85_setup(void** state)
 {
@@ -150,6 +150,147 @@ void test_ascii85__roundtrip(void** state)
     }
 }
 
+void test_ascii85__zero_groups(void** state)
+{
+    UNUSED(state);
+    const char zeros[8] = { 0 };
+    const struct {
+        size_t      length;
+        const char* expected;
+    } cases[] = {
+        { 0, "" },
+        { 1, "!!" },
+        { 3, "!!!!" },
+        { 4, "z" },
+        { 5, "z!!" },
+        { 8, "zz" },
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        char* encoded = dse_ascii85_encode(zeros, cases[i].length);
+        assert_non_null(encoded);
+        assert_string_equal(encoded, cases[i].expected);
+        free(encoded);
+    }
+    size_t len = 0;
+    char*  decoded = dse_ascii85_decode("!!!!!z", &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(zeros));
+    assert_memory_equal(decoded, zeros, len);
+    free(decoded);
+}
+
+void test_ascii85__high_bit(void** state)
+{
+    UNUSED(state);
+    const char data[] = { (char)0x80, (char)0xff, 0, 1 };
+    char*      encoded = dse_ascii85_encode(data, sizeof(data));
+    assert_non_null(encoded);
+    assert_string_equal(encoded, "JH#TM");
+    size_t len = 0;
+    char*  decoded = dse_ascii85_decode(encoded, &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(data));
+    assert_memory_equal(decoded, data, len);
+    free(decoded);
+    free(encoded);
+}
+
+void test_ascii85__invalid(void** state)
+{
+    UNUSED(state);
+    const char* cases[] = { "!!!!z", "!z", "z!", "!", "uuuuu", "v!!!!",
+        "!!!!!~", "!! \n z", "! \t" };
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        size_t len = 123;
+        errno = 0;
+        char* decoded = dse_ascii85_decode(cases[i], &len);
+        assert_null(decoded);
+        assert_int_equal(len, 0);
+        assert_int_equal(errno, EINVAL);
+    }
+    size_t len = 123;
+    assert_null(dse_ascii85_decode(NULL, &len));
+    assert_int_equal(len, 0);
+    assert_int_equal(errno, EINVAL);
+    assert_null(dse_ascii85_decode("", NULL));
+    assert_int_equal(errno, EINVAL);
+    assert_null(dse_ascii85_encode(NULL, 0));
+    assert_int_equal(errno, EINVAL);
+}
+
+void test_ascii85__whitespace(void** state)
+{
+    UNUSED(state);
+    const char* encoded = " \t87c\nUR\rD]i,\"Ebo7\v\f ";
+    const char* expected = "Hello World";
+    size_t      len = 0;
+    char*       decoded = dse_ascii85_decode(encoded, &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, strlen(expected));
+    assert_memory_equal(decoded, expected, len);
+    free(decoded);
+
+    decoded = dse_ascii85_decode(" \tz\n \t!! \r", &len);
+    const char zeros[5] = { 0 };
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(zeros));
+    assert_memory_equal(decoded, zeros, len);
+    free(decoded);
+
+    decoded = dse_ascii85_decode(" \t\n\r\v\f", &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, 0);
+    free(decoded);
+}
+
+void test_ascii85__zero_shorthand_capacity(void** state)
+{
+    UNUSED(state);
+    const char* encoded = "zzzzzzzzzzzzzzzzzzzz  !!!!!\n z!!";
+    char        expected[89] = { 0 };
+    size_t      len = 0;
+    char*       decoded = dse_ascii85_decode(encoded, &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(expected));
+    assert_memory_equal(decoded, expected, len);
+    assert_int_equal(decoded[len], '\0');
+    free(decoded);
+}
+
+void test_ascii85__full_group_fast_path(void** state)
+{
+    UNUSED(state);
+    const char* encoded = "87cURD]i,\"z87c\nURD]i,\"Ebo7";
+    const char  expected[] = { 'H', 'e', 'l', 'l', 'o', ' ', 'W', 'o', 0, 0, 0,
+         0, 'H', 'e', 'l', 'l', 'o', ' ', 'W', 'o', 'r', 'l', 'd' };
+    size_t      len = 0;
+    char*       decoded = dse_ascii85_decode(encoded, &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(expected));
+    assert_memory_equal(decoded, expected, len);
+    free(decoded);
+
+    decoded = dse_ascii85_decode("87cURuuuuu", &len);
+    assert_null(decoded);
+    assert_int_equal(len, 0);
+    assert_int_equal(errno, EINVAL);
+
+    const char max_value[] = { (char)0xff, (char)0xff, (char)0xff, (char)0xff };
+    decoded = dse_ascii85_decode("s8W-!", &len);
+    assert_non_null(decoded);
+    assert_int_equal(len, sizeof(max_value));
+    assert_memory_equal(decoded, max_value, len);
+    free(decoded);
+}
+
+void test_ascii85__limits(void** state)
+{
+    UNUSED(state);
+    errno = 0;
+    assert_null(dse_ascii85_encode("", SIZE_MAX));
+    assert_int_equal(errno, EOVERFLOW);
+}
+
 
 int run_ascii85_tests(void)
 {
@@ -160,6 +301,15 @@ int run_ascii85_tests(void)
         cmocka_unit_test_setup_teardown(test_ascii85__encode, s, t),
         cmocka_unit_test_setup_teardown(test_ascii85__decode, s, t),
         cmocka_unit_test_setup_teardown(test_ascii85__roundtrip, s, t),
+        cmocka_unit_test_setup_teardown(test_ascii85__zero_groups, s, t),
+        cmocka_unit_test_setup_teardown(test_ascii85__high_bit, s, t),
+        cmocka_unit_test_setup_teardown(test_ascii85__invalid, s, t),
+        cmocka_unit_test_setup_teardown(test_ascii85__whitespace, s, t),
+        cmocka_unit_test_setup_teardown(
+            test_ascii85__zero_shorthand_capacity, s, t),
+        cmocka_unit_test_setup_teardown(
+            test_ascii85__full_group_fast_path, s, t),
+        cmocka_unit_test_setup_teardown(test_ascii85__limits, s, t),
     };
 
     return cmocka_run_group_tests_name("ASCII85", tests, NULL, NULL);
